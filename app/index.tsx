@@ -66,6 +66,11 @@ export default function HomeScreen() {
   const [followingIds, setFollowingIds] = useState<string[]>([]);
   const [followerCount, setFollowerCount] = useState(0);
   const [followingCount, setFollowingCount] = useState(0);
+  const [selectedProfile, setSelectedProfile] = useState<Profile | null>(null);
+  const [publicProfilePosts, setPublicProfilePosts] = useState<{ id: string; content: string; created_at: string }[]>([]);
+  const [publicFollowerCount, setPublicFollowerCount] = useState(0);
+  const [publicFollowingCount, setPublicFollowingCount] = useState(0);
+  const [loadingPublicProfile, setLoadingPublicProfile] = useState(false);
 
   const [posts, setPosts] = useState<Post[]>([]);
   const [draft, setDraft] = useState("");
@@ -255,6 +260,22 @@ export default function HomeScreen() {
     }
   }
 
+  async function openPublicProfile(profile: Profile) {
+    setSelectedProfile(profile);
+    setLoadingPublicProfile(true);
+    setPublicProfilePosts([]);
+    const [followersResult, followingResult, postsResult] = await Promise.all([
+      supabase.from("follows").select("follower_id", { count: "exact", head: true }).eq("following_id", profile.id),
+      supabase.from("follows").select("following_id", { count: "exact", head: true }).eq("follower_id", profile.id),
+      supabase.from("posts").select("id, content, created_at").eq("author_id", profile.id).order("created_at", { ascending: false }).limit(50),
+    ]);
+    if (followersResult.error || followingResult.error || postsResult.error) setNotice("Some profile details could not be loaded. Please try again.");
+    setPublicFollowerCount(followersResult.count || 0);
+    setPublicFollowingCount(followingResult.count || 0);
+    setPublicProfilePosts(postsResult.data || []);
+    setLoadingPublicProfile(false);
+  }
+
   async function toggleFollow(profile: Profile) {
     if (!session || busy) return;
     const isFollowing = followingIds.includes(profile.id);
@@ -375,7 +396,30 @@ export default function HomeScreen() {
       </View>
       {notice ? <Pressable onPress={() => setNotice("")} style={styles.noticeBar}><Text style={styles.notice}>{notice}</Text><Text style={styles.dismiss}>×</Text></Pressable> : null}
 
-      {tab === "feed" ? (
+      {selectedProfile ? (
+        <ScrollView contentContainerStyle={styles.feedContent}>
+          <Pressable onPress={() => setSelectedProfile(null)} style={styles.backButton}>
+            <Text style={styles.backButtonText}>← Back</Text>
+          </Pressable>
+          <View style={styles.profileCard}>
+            <View style={styles.avatarXL}><Text style={styles.avatarLargeText}>{(selectedProfile.display_name || selectedProfile.username).slice(0, 1).toUpperCase()}</Text></View>
+            <Text style={styles.profileName}>{selectedProfile.display_name || selectedProfile.username}</Text>
+            <Text style={styles.handle}>@{selectedProfile.username}</Text>
+            {selectedProfile.bio ? <Text style={styles.publicBio}>{selectedProfile.bio}</Text> : null}
+            <View style={styles.stats}>
+              <View style={styles.stat}><Text style={styles.statNumber}>{publicFollowerCount}</Text><Text style={styles.statLabel}>Followers</Text></View>
+              <View style={styles.stat}><Text style={styles.statNumber}>{publicFollowingCount}</Text><Text style={styles.statLabel}>Following</Text></View>
+            </View>
+            <Pressable style={[styles.followButton, styles.publicFollowButton, followingIds.includes(selectedProfile.id) && styles.followingButton]} onPress={() => toggleFollow(selectedProfile)} disabled={busy}>
+              <Text style={[styles.followButtonText, followingIds.includes(selectedProfile.id) && styles.followingButtonText]}>{followingIds.includes(selectedProfile.id) ? "Following" : "Follow"}</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.sectionTitle}>Posts</Text>
+          {loadingPublicProfile ? <ActivityIndicator color="#B6FF5C" /> : publicProfilePosts.length ? publicProfilePosts.map((post) => (
+            <View key={post.id} style={styles.post}><Text style={styles.timestamp}>{new Date(post.created_at).toLocaleDateString()}</Text><Text style={styles.postContent}>{post.content}</Text></View>
+          )) : <Text style={styles.empty}>No posts yet.</Text>}
+        </ScrollView>
+      ) : tab === "feed" ? (
         <FlatList
           data={posts}
           keyExtractor={(item) => item.id}
@@ -399,10 +443,13 @@ export default function HomeScreen() {
             <View style={styles.post}>
               <View style={styles.postMeta}>
                 <Text style={styles.avatar}>{(item.profiles?.display_name || item.profiles?.username || "Z").slice(0, 1).toUpperCase()}</Text>
-                <View style={styles.postAuthor}>
+                <Pressable style={styles.postAuthor} onPress={() => {
+                  const author = profiles.find((profile) => profile.id === item.author_id);
+                  if (author) void openPublicProfile(author);
+                }}>
                   <Text style={styles.authorName}>{item.profiles?.display_name || "Z member"}</Text>
                   <Text style={styles.handle}>@{item.profiles?.username || "member"}</Text>
-                </View>
+                </Pressable>
                 <Text style={styles.timestamp}>{new Date(item.created_at).toLocaleDateString()}</Text>
               </View>
               <Text style={styles.postContent}>{item.content}</Text>
@@ -462,11 +509,11 @@ export default function HomeScreen() {
           renderItem={({ item }) => (
             <View style={styles.personCard}>
               <View style={styles.avatarLarge}><Text style={styles.avatarLargeText}>{(item.display_name || item.username).slice(0, 1).toUpperCase()}</Text></View>
-              <View style={styles.personInfo}>
+              <Pressable style={styles.personInfo} onPress={() => void openPublicProfile(item)}>
                 <Text style={styles.authorName}>{item.display_name || item.username}</Text>
                 <Text style={styles.handle}>@{item.username}</Text>
                 {item.bio ? <Text style={styles.personBio}>{item.bio}</Text> : null}
-              </View>
+              </Pressable>
               <Pressable style={[styles.followButton, followingIds.includes(item.id) && styles.followingButton]} onPress={() => toggleFollow(item)} disabled={busy}>
                 <Text style={[styles.followButtonText, followingIds.includes(item.id) && styles.followingButtonText]}>{followingIds.includes(item.id) ? "Following" : "Follow"}</Text>
               </Pressable>
@@ -572,6 +619,10 @@ const styles = StyleSheet.create({
   followButtonText: { color: "#10120C", fontWeight: "800", fontSize: 12 },
   followingButtonText: { color: "#E6E8ED" },
   profileCard: { alignItems: "center", backgroundColor: "#11131A", borderWidth: 1, borderColor: "#242733", borderRadius: 18, padding: 24, marginBottom: 18 },
+  backButton: { alignSelf: "flex-start", paddingVertical: 10, paddingHorizontal: 4, marginBottom: 10 },
+  backButtonText: { color: "#B6FF5C", fontWeight: "700", fontSize: 14 },
+  publicBio: { color: "#A1A5B1", fontSize: 14, lineHeight: 21, textAlign: "center", marginTop: 12, maxWidth: 480 },
+  publicFollowButton: { marginTop: 20, minWidth: 120, alignItems: "center" },
   avatarXL: { width: 76, height: 76, borderRadius: 38, backgroundColor: "#252B1D", alignItems: "center", justifyContent: "center", marginBottom: 12 },
   profileName: { color: "#F4F5F7", fontSize: 21, fontWeight: "800" },
   stats: { flexDirection: "row", gap: 42, marginTop: 20 },

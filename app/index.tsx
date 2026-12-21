@@ -396,7 +396,30 @@ export default function HomeScreen() {
       </View>
       {notice ? <Pressable onPress={() => setNotice("")} style={styles.noticeBar}><Text style={styles.notice}>{notice}</Text><Text style={styles.dismiss}>×</Text></Pressable> : null}
 
-      {tab === "feed" ? (
+      {selectedProfile ? (
+        <ScrollView contentContainerStyle={styles.feedContent}>
+          <Pressable onPress={() => setSelectedProfile(null)} style={styles.backButton}>
+            <Text style={styles.backButtonText}>← Back</Text>
+          </Pressable>
+          <View style={styles.profileCard}>
+            <View style={styles.avatarXL}><Text style={styles.avatarLargeText}>{(selectedProfile.display_name || selectedProfile.username).slice(0, 1).toUpperCase()}</Text></View>
+            <Text style={styles.profileName}>{selectedProfile.display_name || selectedProfile.username}</Text>
+            <Text style={styles.handle}>@{selectedProfile.username}</Text>
+            {selectedProfile.bio ? <Text style={styles.publicBio}>{selectedProfile.bio}</Text> : null}
+            <View style={styles.stats}>
+              <View style={styles.stat}><Text style={styles.statNumber}>{publicFollowerCount}</Text><Text style={styles.statLabel}>Followers</Text></View>
+              <View style={styles.stat}><Text style={styles.statNumber}>{publicFollowingCount}</Text><Text style={styles.statLabel}>Following</Text></View>
+            </View>
+            <Pressable style={[styles.followButton, styles.publicFollowButton, followingIds.includes(selectedProfile.id) && styles.followingButton]} onPress={() => toggleFollow(selectedProfile)} disabled={busy}>
+              <Text style={[styles.followButtonText, followingIds.includes(selectedProfile.id) && styles.followingButtonText]}>{followingIds.includes(selectedProfile.id) ? "Following" : "Follow"}</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.sectionTitle}>Posts</Text>
+          {loadingPublicProfile ? <ActivityIndicator color="#B6FF5C" /> : publicProfilePosts.length ? publicProfilePosts.map((post) => (
+            <View key={post.id} style={styles.post}><Text style={styles.timestamp}>{new Date(post.created_at).toLocaleDateString()}</Text><Text style={styles.postContent}>{post.content}</Text></View>
+          )) : <Text style={styles.empty}>No posts yet.</Text>}
+        </ScrollView>
+      ) : tab === "feed" ? (
         <FlatList
           data={posts}
           keyExtractor={(item) => item.id}

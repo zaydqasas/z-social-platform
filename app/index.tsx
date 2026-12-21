@@ -66,6 +66,7 @@ export default function HomeScreen() {
   const [followingIds, setFollowingIds] = useState<string[]>([]);
   const [followerCount, setFollowerCount] = useState(0);
   const [followingCount, setFollowingCount] = useState(0);
+  const [selectedProfile, setSelectedProfile] = useState<Profile | null>(null);
 
   const [posts, setPosts] = useState<Post[]>([]);
   const [draft, setDraft] = useState("");

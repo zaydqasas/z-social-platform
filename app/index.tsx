@@ -67,6 +67,10 @@ export default function HomeScreen() {
   const [followerCount, setFollowerCount] = useState(0);
   const [followingCount, setFollowingCount] = useState(0);
   const [selectedProfile, setSelectedProfile] = useState<Profile | null>(null);
+  const [publicProfilePosts, setPublicProfilePosts] = useState<{ id: string; content: string; created_at: string }[]>([]);
+  const [publicFollowerCount, setPublicFollowerCount] = useState(0);
+  const [publicFollowingCount, setPublicFollowingCount] = useState(0);
+  const [loadingPublicProfile, setLoadingPublicProfile] = useState(false);
 
   const [posts, setPosts] = useState<Post[]>([]);
   const [draft, setDraft] = useState("");
@@ -254,6 +258,22 @@ export default function HomeScreen() {
       setUsername(data.username);
       setNotice("Profile saved successfully.");
     }
+  }
+
+  async function openPublicProfile(profile: Profile) {
+    setSelectedProfile(profile);
+    setLoadingPublicProfile(true);
+    setPublicProfilePosts([]);
+    const [followersResult, followingResult, postsResult] = await Promise.all([
+      supabase.from("follows").select("follower_id", { count: "exact", head: true }).eq("following_id", profile.id),
+      supabase.from("follows").select("following_id", { count: "exact", head: true }).eq("follower_id", profile.id),
+      supabase.from("posts").select("id, content, created_at").eq("author_id", profile.id).order("created_at", { ascending: false }).limit(50),
+    ]);
+    if (followersResult.error || followingResult.error || postsResult.error) setNotice("Some profile details could not be loaded. Please try again.");
+    setPublicFollowerCount(followersResult.count || 0);
+    setPublicFollowingCount(followingResult.count || 0);
+    setPublicProfilePosts(postsResult.data || []);
+    setLoadingPublicProfile(false);
   }
 
   async function toggleFollow(profile: Profile) {

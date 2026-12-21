@@ -1,0 +1,24 @@
+{
+  "expo": {
+    "name": "Z",
+    "slug": "z-social-platform",
+    "scheme": "zsocial",
+    "version": "0.2.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "plugins": ["expo-router"],
+    "experiments": {
+      "typedRoutes": true
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.zsocial.platform"
+    },
+    "android": {
+      "package": "com.zsocial.platform"
+    },
+    "web": {
+      "bundler": "metro"
+    }
+  }
+}

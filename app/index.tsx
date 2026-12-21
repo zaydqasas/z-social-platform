@@ -6,6 +6,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -13,6 +14,14 @@ import {
 } from "react-native";
 import type { Session } from "@supabase/supabase-js";
 import { supabase, supabaseConfigured } from "../lib/supabase";
+
+type Profile = {
+  id: string;
+  username: string;
+  display_name: string | null;
+  bio: string;
+  avatar_url: string | null;
+};
 
 type Post = {
   id: string;
@@ -22,7 +31,9 @@ type Post = {
   profiles?: { username: string; display_name: string | null } | null;
 };
 
-function messageFor(error: unknown) {
+type Tab = "feed" | "discover" | "profile";
+
+function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Something went wrong. Please try again.";
 }
 
@@ -33,15 +44,32 @@ export default function HomeScreen() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [tab, setTab] = useState<Tab>("feed");
+
+  const [myProfile, setMyProfile] = useState<Profile | null>(null);
+  const [displayName, setDisplayName] = useState("");
+  const [username, setUsername] = useState("");
+  const [bio, setBio] = useState("");
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [followingIds, setFollowingIds] = useState<string[]>([]);
+  const [followerCount, setFollowerCount] = useState(0);
+  const [followingCount, setFollowingCount] = useState(0);
+
   const [posts, setPosts] = useState<Post[]>([]);
   const [draft, setDraft] = useState("");
   const [loadingPosts, setLoadingPosts] = useState(false);
 
   useEffect(() => {
     let mounted = true;
-    supabase.auth.getSession().then(({ data }) => {
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!mounted) return;
+      if (error) setNotice(error.message);
+      setSession(data.session);
+      setCheckingSession(false);
+    }).catch((error) => {
       if (mounted) {
-        setSession(data.session);
+        setNotice(errorMessage(error));
         setCheckingSession(false);
       }
     });
@@ -54,6 +82,48 @@ export default function HomeScreen() {
     };
   }, []);
 
+  const loadProfileData = useCallback(async () => {
+    if (!session) return;
+    const [profileResult, followingResult, followersResult] = await Promise.all([
+      supabase.from("profiles").select("id, username, display_name, bio, avatar_url").eq("id", session.user.id).maybeSingle(),
+      supabase.from("follows").select("following_id").eq("follower_id", session.user.id),
+      supabase.from("follows").select("follower_id", { count: "exact", head: true }).eq("following_id", session.user.id),
+    ]);
+    if (profileResult.error) {
+      setNotice("Couldn't load your profile: " + profileResult.error.message);
+      return;
+    }
+    if (profileResult.data) {
+      const profile = profileResult.data as Profile;
+      setMyProfile(profile);
+      setDisplayName(profile.display_name || "");
+      setUsername(profile.username || "");
+      setBio(profile.bio || "");
+    } else {
+      setNotice("Your profile hasn't been created yet. Please contact support.");
+    }
+    if (followingResult.error) setNotice("Couldn't load following list: " + followingResult.error.message);
+    else {
+      const ids = (followingResult.data || []).map((item) => item.following_id);
+      setFollowingIds(ids);
+      setFollowingCount(ids.length);
+    }
+    if (followersResult.error) setNotice("Couldn't load follower count: " + followersResult.error.message);
+    else setFollowerCount(followersResult.count || 0);
+  }, [session]);
+
+  const loadPeople = useCallback(async () => {
+    if (!session) return;
+    const { data, error } = await supabase
+      .from("profiles")
+      .select("id, username, display_name, bio, avatar_url")
+      .neq("id", session.user.id)
+      .order("created_at", { ascending: false })
+      .limit(50);
+    if (error) setNotice("Couldn't discover people: " + error.message);
+    else setProfiles((data || []) as Profile[]);
+  }, [session]);
+
   const loadPosts = useCallback(async () => {
     setLoadingPosts(true);
     const { data, error } = await supabase
@@ -61,7 +131,7 @@ export default function HomeScreen() {
       .select("id, content, created_at, author_id, profiles(username, display_name)")
       .order("created_at", { ascending: false })
       .limit(50);
-    if (error) Alert.alert("Couldn't load feed", error.message);
+    if (error) setNotice("Couldn't load feed: " + error.message);
     else setPosts((data || []) as Post[]);
     setLoadingPosts(false);
   }, []);
@@ -69,45 +139,101 @@ export default function HomeScreen() {
   useEffect(() => {
     if (!session) {
       setPosts([]);
+      setMyProfile(null);
       return;
     }
-    loadPosts();
+    void loadProfileData();
+    void loadPosts();
+    void loadPeople();
     const channel = supabase
       .channel("public-posts-feed")
-      .on("postgres_changes", { event: "*", schema: "public", table: "posts" }, () => loadPosts())
+      .on("postgres_changes", { event: "*", schema: "public", table: "posts" }, () => { void loadPosts(); })
       .subscribe();
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [session, loadPosts]);
+  }, [session, loadProfileData, loadPosts, loadPeople]);
 
   async function authenticate() {
+    setNotice("");
     if (!email.trim() || !password) {
-      Alert.alert("Missing information", "Enter your email address and password.");
+      setNotice("Enter your email address and password.");
+      return;
+    }
+    if (mode === "sign-up" && password.length < 6) {
+      setNotice("Your password must contain at least 6 characters.");
       return;
     }
     setBusy(true);
-    const result = mode === "sign-up"
-      ? await supabase.auth.signUp({ email: email.trim(), password })
-      : await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    try {
+      const result = mode === "sign-up"
+        ? await supabase.auth.signUp({ email: email.trim(), password })
+        : await supabase.auth.signInWithPassword({ email: email.trim(), password });
+      if (result.error) setNotice(result.error.message);
+      else if (mode === "sign-up" && !result.data.session) {
+        setNotice("Account created. Check your email for a confirmation link, then sign in.");
+      } else {
+        setNotice("");
+      }
+    } catch (error) {
+      setNotice(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveProfile() {
+    if (!session) return;
+    const cleanUsername = username.trim().toLowerCase();
+    if (!/^[a-z0-9_]{3,30}$/.test(cleanUsername)) {
+      setNotice("Username must be 3–30 characters and use only lowercase letters, numbers or underscores.");
+      return;
+    }
+    if (displayName.trim().length > 60 || bio.length > 160) {
+      setNotice("Display name is limited to 60 characters and bio to 160.");
+      return;
+    }
+    setBusy(true);
+    setNotice("");
+    const { data, error } = await supabase
+      .from("profiles")
+      .update({ username: cleanUsername, display_name: displayName.trim(), bio: bio.trim() })
+      .eq("id", session.user.id)
+      .select("id, username, display_name, bio, avatar_url")
+      .single();
     setBusy(false);
-    if (result.error) Alert.alert("Authentication failed", result.error.message);
-    else if (mode === "sign-up" && !result.data.session) {
-      Alert.alert("Check your email", "Supabase may require you to confirm your email before signing in.");
+    if (error) setNotice(error.message.includes("duplicate") ? "That username is already taken. Try another." : error.message);
+    else {
+      setMyProfile(data as Profile);
+      setUsername(data.username);
+      setNotice("Profile saved successfully.");
+    }
+  }
+
+  async function toggleFollow(profile: Profile) {
+    if (!session || busy) return;
+    const isFollowing = followingIds.includes(profile.id);
+    setBusy(true);
+    setNotice("");
+    const result = isFollowing
+      ? await supabase.from("follows").delete().eq("follower_id", session.user.id).eq("following_id", profile.id)
+      : await supabase.from("follows").insert({ follower_id: session.user.id, following_id: profile.id });
+    setBusy(false);
+    if (result.error) setNotice(result.error.message);
+    else {
+      setFollowingIds((current) => isFollowing ? current.filter((id) => id !== profile.id) : [...current, profile.id]);
+      setFollowingCount((count) => Math.max(0, count + (isFollowing ? -1 : 1)));
     }
   }
 
   async function publishPost() {
     const content = draft.trim();
-    if (!content || !session) return;
-    if (content.length > 500) {
-      Alert.alert("Post too long", "Posts can contain up to 500 characters.");
-      return;
-    }
+    if (!content || !session || busy) return;
     setBusy(true);
+    setNotice("");
     const { error } = await supabase.from("posts").insert({ content, author_id: session.user.id });
     setBusy(false);
-    if (error) Alert.alert("Couldn't publish", error.message);
+    if (error) setNotice(error.message);
     else {
       setDraft("");
       await loadPosts();
@@ -116,17 +242,11 @@ export default function HomeScreen() {
 
   async function signOut() {
     const { error } = await supabase.auth.signOut();
-    if (error) Alert.alert("Couldn't sign out", error.message);
+    if (error) setNotice(error.message);
   }
 
   if (!supabaseConfigured) {
-    return (
-      <View style={styles.center}>
-        <Text style={styles.brand}>Z</Text>
-        <Text style={styles.heading}>Your next social space.</Text>
-        <Text style={styles.body}>Supabase isn't configured yet. Copy .env.example to .env and add your project URL and publishable key, then restart Expo.</Text>
-      </View>
-    );
+    return <View style={styles.center}><Text style={styles.brand}>Z</Text><Text style={styles.heading}>Your next social space.</Text><Text style={styles.body}>Supabase isn't configured. Check your local .env file and restart Expo.</Text></View>;
   }
 
   if (checkingSession) {
@@ -142,29 +262,13 @@ export default function HomeScreen() {
           <Text style={styles.body}>Ideas, people and culture — connected.</Text>
           <View style={styles.panel}>
             <Text style={styles.panelTitle}>{mode === "sign-in" ? "Welcome back" : "Create your account"}</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="Email address"
-              placeholderTextColor="#777B88"
-              autoCapitalize="none"
-              autoComplete="email"
-              keyboardType="email-address"
-              value={email}
-              onChangeText={setEmail}
-            />
-            <TextInput
-              style={styles.input}
-              placeholder="Password"
-              placeholderTextColor="#777B88"
-              secureTextEntry
-              autoCapitalize="none"
-              value={password}
-              onChangeText={setPassword}
-            />
+            <TextInput style={styles.input} placeholder="Email address" placeholderTextColor="#777B88" autoCapitalize="none" autoComplete="email" keyboardType="email-address" value={email} onChangeText={setEmail} />
+            <TextInput style={styles.input} placeholder="Password" placeholderTextColor="#777B88" secureTextEntry autoCapitalize="none" value={password} onChangeText={setPassword} />
+            {notice ? <Text style={styles.notice}>{notice}</Text> : null}
             <Pressable style={[styles.primaryButton, busy && styles.disabled]} onPress={authenticate} disabled={busy}>
               {busy ? <ActivityIndicator color="#10120C" /> : <Text style={styles.primaryButtonText}>{mode === "sign-in" ? "Sign in" : "Create account"}</Text>}
             </Pressable>
-            <Pressable onPress={() => setMode(mode === "sign-in" ? "sign-up" : "sign-in")} style={styles.switchMode}>
+            <Pressable onPress={() => { setMode(mode === "sign-in" ? "sign-up" : "sign-in"); setNotice(""); }} style={styles.switchMode}>
               <Text style={styles.switchText}>{mode === "sign-in" ? "New to Z? Create an account" : "Already have an account? Sign in"}</Text>
             </Pressable>
           </View>
@@ -181,47 +285,97 @@ export default function HomeScreen() {
         <Text style={styles.headerLabel}>THE SOCIAL SPACE</Text>
         <Pressable onPress={signOut}><Text style={styles.signOut}>Sign out</Text></Pressable>
       </View>
-      <FlatList
-        data={posts}
-        keyExtractor={(item) => item.id}
-        onRefresh={loadPosts}
-        refreshing={loadingPosts}
-        contentContainerStyle={styles.feedContent}
-        ListHeaderComponent={
-          <View style={styles.composer}>
-            <Text style={styles.sectionTitle}>Your world. Your voice.</Text>
-            <TextInput
-              style={styles.composerInput}
-              placeholder="What's happening?"
-              placeholderTextColor="#777B88"
-              multiline
-              maxLength={500}
-              value={draft}
-              onChangeText={setDraft}
-            />
-            <View style={styles.composerFooter}>
-              <Text style={styles.counter}>{draft.length}/500</Text>
-              <Pressable style={[styles.primaryButton, styles.postButton, (!draft.trim() || busy) && styles.disabled]} onPress={publishPost} disabled={!draft.trim() || busy}>
-                <Text style={styles.primaryButtonText}>Post</Text>
+      <View style={styles.nav}>
+        {(["feed", "discover", "profile"] as Tab[]).map((item) => (
+          <Pressable key={item} onPress={() => { setTab(item); setNotice(""); }} style={[styles.navItem, tab === item && styles.navItemActive]}>
+            <Text style={[styles.navText, tab === item && styles.navTextActive]}>{item === "feed" ? "Feed" : item === "discover" ? "Discover" : "Profile"}</Text>
+          </Pressable>
+        ))}
+      </View>
+      {notice ? <Pressable onPress={() => setNotice("")} style={styles.noticeBar}><Text style={styles.notice}>{notice}</Text><Text style={styles.dismiss}>×</Text></Pressable> : null}
+
+      {tab === "feed" ? (
+        <FlatList
+          data={posts}
+          keyExtractor={(item) => item.id}
+          onRefresh={loadPosts}
+          refreshing={loadingPosts}
+          contentContainerStyle={styles.feedContent}
+          ListHeaderComponent={
+            <View style={styles.composer}>
+              <Text style={styles.sectionTitle}>Your world. Your voice.</Text>
+              <TextInput style={styles.composerInput} placeholder="What's happening?" placeholderTextColor="#777B88" multiline maxLength={500} value={draft} onChangeText={setDraft} />
+              <View style={styles.composerFooter}>
+                <Text style={styles.counter}>{draft.length}/500</Text>
+                <Pressable style={[styles.primaryButton, styles.postButton, (!draft.trim() || busy) && styles.disabled]} onPress={publishPost} disabled={!draft.trim() || busy}>
+                  {busy ? <ActivityIndicator color="#10120C" /> : <Text style={styles.primaryButtonText}>Post</Text>}
+                </Pressable>
+              </View>
+            </View>
+          }
+          ListEmptyComponent={<Text style={styles.empty}>{loadingPosts ? "Loading your feed…" : "It's quiet here. Start the conversation."}</Text>}
+          renderItem={({ item }) => (
+            <View style={styles.post}>
+              <View style={styles.postMeta}>
+                <Text style={styles.avatar}>{(item.profiles?.display_name || item.profiles?.username || "Z").slice(0, 1).toUpperCase()}</Text>
+                <View style={styles.postAuthor}>
+                  <Text style={styles.authorName}>{item.profiles?.display_name || "Z member"}</Text>
+                  <Text style={styles.handle}>@{item.profiles?.username || "member"}</Text>
+                </View>
+                <Text style={styles.timestamp}>{new Date(item.created_at).toLocaleDateString()}</Text>
+              </View>
+              <Text style={styles.postContent}>{item.content}</Text>
+            </View>
+          )}
+        />
+      ) : tab === "discover" ? (
+        <FlatList
+          data={profiles}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={styles.feedContent}
+          onRefresh={loadPeople}
+          refreshing={false}
+          ListHeaderComponent={<View style={styles.pageIntro}><Text style={styles.sectionTitle}>Find your people.</Text><Text style={styles.muted}>Discover members and build your network.</Text></View>}
+          ListEmptyComponent={<Text style={styles.empty}>No other members yet. Invite someone to join Z.</Text>}
+          renderItem={({ item }) => (
+            <View style={styles.personCard}>
+              <View style={styles.avatarLarge}><Text style={styles.avatarLargeText}>{(item.display_name || item.username).slice(0, 1).toUpperCase()}</Text></View>
+              <View style={styles.personInfo}>
+                <Text style={styles.authorName}>{item.display_name || item.username}</Text>
+                <Text style={styles.handle}>@{item.username}</Text>
+                {item.bio ? <Text style={styles.personBio}>{item.bio}</Text> : null}
+              </View>
+              <Pressable style={[styles.followButton, followingIds.includes(item.id) && styles.followingButton]} onPress={() => toggleFollow(item)} disabled={busy}>
+                <Text style={[styles.followButtonText, followingIds.includes(item.id) && styles.followingButtonText]}>{followingIds.includes(item.id) ? "Following" : "Follow"}</Text>
               </Pressable>
             </View>
-          </View>
-        }
-        ListEmptyComponent={<Text style={styles.empty}>{loadingPosts ? "Loading your feed…" : "It's quiet here. Start the conversation."}</Text>}
-        renderItem={({ item }) => (
-          <View style={styles.post}>
-            <View style={styles.postMeta}>
-              <Text style={styles.avatar}>{(item.profiles?.display_name || item.profiles?.username || "Z").slice(0, 1).toUpperCase()}</Text>
-              <View style={styles.postAuthor}>
-                <Text style={styles.authorName}>{item.profiles?.display_name || "Z member"}</Text>
-                <Text style={styles.handle}>@{item.profiles?.username || "member"}</Text>
-              </View>
-              <Text style={styles.timestamp}>{new Date(item.created_at).toLocaleDateString()}</Text>
+          )}
+        />
+      ) : (
+        <ScrollView contentContainerStyle={styles.feedContent} keyboardShouldPersistTaps="handled">
+          <View style={styles.profileCard}>
+            <View style={styles.avatarXL}><Text style={styles.avatarLargeText}>{(myProfile?.display_name || myProfile?.username || "Z").slice(0, 1).toUpperCase()}</Text></View>
+            <Text style={styles.profileName}>{myProfile?.display_name || "Your profile"}</Text>
+            <Text style={styles.handle}>@{myProfile?.username || "loading"}</Text>
+            <View style={styles.stats}>
+              <View style={styles.stat}><Text style={styles.statNumber}>{followerCount}</Text><Text style={styles.statLabel}>Followers</Text></View>
+              <View style={styles.stat}><Text style={styles.statNumber}>{followingCount}</Text><Text style={styles.statLabel}>Following</Text></View>
             </View>
-            <Text style={styles.postContent}>{item.content}</Text>
           </View>
-        )}
-      />
+          <View style={styles.composer}>
+            <Text style={styles.sectionTitle}>Edit your profile</Text>
+            <Text style={styles.fieldLabel}>Display name</Text>
+            <TextInput style={styles.input} placeholder="How should people know you?" placeholderTextColor="#777B88" value={displayName} onChangeText={setDisplayName} maxLength={60} />
+            <Text style={styles.fieldLabel}>Username</Text>
+            <TextInput style={styles.input} placeholder="your_username" placeholderTextColor="#777B88" autoCapitalize="none" value={username} onChangeText={setUsername} maxLength={30} />
+            <Text style={styles.fieldLabel}>Bio · {bio.length}/160</Text>
+            <TextInput style={[styles.input, styles.bioInput]} placeholder="A little about you…" placeholderTextColor="#777B88" value={bio} onChangeText={setBio} maxLength={160} multiline />
+            <Pressable style={[styles.primaryButton, busy && styles.disabled]} onPress={saveProfile} disabled={busy}>
+              {busy ? <ActivityIndicator color="#10120C" /> : <Text style={styles.primaryButtonText}>Save profile</Text>}
+            </Pressable>
+          </View>
+        </ScrollView>
+      )}
     </View>
   );
 }
@@ -234,7 +388,7 @@ const styles = StyleSheet.create({
   brand: { color: "#B6FF5C", fontSize: 76, fontWeight: "900", letterSpacing: -8 },
   brandSmall: { color: "#B6FF5C", fontSize: 34, fontWeight: "900", letterSpacing: -4 },
   heading: { color: "#F4F5F7", fontSize: 28, fontWeight: "800", marginTop: 10 },
-  body: { color: "#A1A5B1", fontSize: 15, lineHeight: 23, marginTop: 10, maxWidth: 360, textAlign: "center" },
+  body: { color: "#A1A5B1", fontSize: 15, lineHeight: 23, marginTop: 10, maxWidth: 360 },
   panel: { backgroundColor: "#11131A", borderColor: "#242733", borderWidth: 1, borderRadius: 20, padding: 20, marginTop: 34 },
   panelTitle: { color: "#F4F5F7", fontSize: 20, fontWeight: "700", marginBottom: 18 },
   input: { backgroundColor: "#090B10", borderColor: "#292D39", borderWidth: 1, borderRadius: 12, color: "#F4F5F7", padding: 15, marginBottom: 12, fontSize: 15 },
@@ -244,13 +398,23 @@ const styles = StyleSheet.create({
   switchMode: { paddingVertical: 16, alignItems: "center" },
   switchText: { color: "#B6FF5C", fontSize: 14, fontWeight: "600" },
   footnote: { color: "#777B88", textAlign: "center", marginTop: 24, fontSize: 12 },
+  notice: { color: "#FFD18A", fontSize: 13, lineHeight: 19, flex: 1 },
+  noticeBar: { marginHorizontal: 18, marginTop: 12, padding: 12, borderRadius: 10, backgroundColor: "#292316", flexDirection: "row", alignItems: "center", gap: 8 },
+  dismiss: { color: "#FFD18A", fontSize: 20 },
   header: { height: 70, paddingHorizontal: 22, borderBottomWidth: 1, borderBottomColor: "#20232D", flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   headerLabel: { color: "#858A98", fontSize: 10, fontWeight: "800", letterSpacing: 2 },
   signOut: { color: "#B6FF5C", fontWeight: "600" },
+  nav: { flexDirection: "row", borderBottomWidth: 1, borderBottomColor: "#20232D", paddingHorizontal: 18 },
+  navItem: { paddingVertical: 14, paddingHorizontal: 18, borderBottomWidth: 2, borderBottomColor: "transparent" },
+  navItemActive: { borderBottomColor: "#B6FF5C" },
+  navText: { color: "#858A98", fontWeight: "700" },
+  navTextActive: { color: "#B6FF5C" },
   feedContent: { width: "100%", maxWidth: 720, alignSelf: "center", padding: 18, paddingBottom: 60 },
   composer: { backgroundColor: "#11131A", borderWidth: 1, borderColor: "#242733", borderRadius: 18, padding: 18, marginBottom: 18 },
-  sectionTitle: { color: "#F4F5F7", fontSize: 20, fontWeight: "800", marginBottom: 14 },
-  composerInput: { minHeight: 92, color: "#F4F5F7", fontSize: 16, textAlignVertical: "top" },
+  sectionTitle: { color: "#F4F5F7", fontSize: 20, fontWeight: "800", marginBottom: 8 },
+  muted: { color: "#858A98", fontSize: 14 },
+  pageIntro: { marginBottom: 18 },
+  composerInput: { minHeight: 92, color: "#F4F5F7", fontSize: 16, textAlignVertical: "top", paddingVertical: 12 },
   composerFooter: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 12 },
   counter: { color: "#777B88", fontSize: 12 },
   postButton: { minWidth: 90, minHeight: 40, paddingVertical: 10 },
@@ -262,5 +426,23 @@ const styles = StyleSheet.create({
   authorName: { color: "#F4F5F7", fontWeight: "700" },
   handle: { color: "#858A98", fontSize: 12, marginTop: 2 },
   timestamp: { color: "#777B88", fontSize: 11 },
-  postContent: { color: "#E6E8ED", fontSize: 15, lineHeight: 23, marginTop: 16 }
+  postContent: { color: "#E6E8ED", fontSize: 15, lineHeight: 23, marginTop: 16 },
+  personCard: { backgroundColor: "#11131A", borderWidth: 1, borderColor: "#242733", borderRadius: 16, padding: 14, marginBottom: 10, flexDirection: "row", alignItems: "center", gap: 12 },
+  avatarLarge: { width: 46, height: 46, borderRadius: 23, backgroundColor: "#252B1D", alignItems: "center", justifyContent: "center" },
+  avatarLargeText: { color: "#B6FF5C", fontSize: 19, fontWeight: "900" },
+  personInfo: { flex: 1 },
+  personBio: { color: "#A1A5B1", fontSize: 12, marginTop: 5 },
+  followButton: { backgroundColor: "#B6FF5C", paddingHorizontal: 15, paddingVertical: 9, borderRadius: 10 },
+  followingButton: { backgroundColor: "#20232D", borderWidth: 1, borderColor: "#3A3E4B" },
+  followButtonText: { color: "#10120C", fontWeight: "800", fontSize: 12 },
+  followingButtonText: { color: "#E6E8ED" },
+  profileCard: { alignItems: "center", backgroundColor: "#11131A", borderWidth: 1, borderColor: "#242733", borderRadius: 18, padding: 24, marginBottom: 18 },
+  avatarXL: { width: 76, height: 76, borderRadius: 38, backgroundColor: "#252B1D", alignItems: "center", justifyContent: "center", marginBottom: 12 },
+  profileName: { color: "#F4F5F7", fontSize: 21, fontWeight: "800" },
+  stats: { flexDirection: "row", gap: 42, marginTop: 20 },
+  stat: { alignItems: "center" },
+  statNumber: { color: "#F4F5F7", fontSize: 20, fontWeight: "800" },
+  statLabel: { color: "#858A98", fontSize: 12, marginTop: 3 },
+  fieldLabel: { color: "#A1A5B1", fontSize: 12, fontWeight: "700", marginBottom: 7, marginTop: 8 },
+  bioInput: { minHeight: 90, textAlignVertical: "top" },
 });

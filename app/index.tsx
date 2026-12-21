@@ -29,6 +29,17 @@ type Post = {
   created_at: string;
   author_id: string;
   profiles?: { username: string; display_name: string | null } | null;
+  likes_count: number;
+  comments_count: number;
+  liked_by_me: boolean;
+};
+
+type Comment = {
+  id: string;
+  post_id: string;
+  author_id: string;
+  content: string;
+  created_at: string;
 };
 
 type Tab = "feed" | "discover" | "profile";
@@ -59,6 +70,9 @@ export default function HomeScreen() {
   const [posts, setPosts] = useState<Post[]>([]);
   const [draft, setDraft] = useState("");
   const [loadingPosts, setLoadingPosts] = useState(false);
+  const [comments, setComments] = useState<Comment[]>([]);
+  const [expandedCommentsPostId, setExpandedCommentsPostId] = useState<string | null>(null);
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let mounted = true;
@@ -128,13 +142,44 @@ export default function HomeScreen() {
     setLoadingPosts(true);
     const { data, error } = await supabase
       .from("posts")
-      .select("id, content, created_at, author_id, profiles(username, display_name)")
+      .select("id, content, created_at, author_id, profiles!posts_author_id_fkey(username, display_name)")
       .order("created_at", { ascending: false })
       .limit(50);
-    if (error) setNotice("Couldn't load feed: " + error.message);
-    else setPosts((data || []) as Post[]);
+
+    if (error) {
+      setNotice("Couldn't load feed: " + error.message);
+      setLoadingPosts(false);
+      return;
+    }
+
+    const basePosts = data || [];
+    const postIds = basePosts.map((post) => post.id);
+    if (postIds.length === 0) {
+      setPosts([]);
+      setComments([]);
+      setLoadingPosts(false);
+      return;
+    }
+
+    const [likesResult, commentsResult] = await Promise.all([
+      supabase.from("likes").select("post_id, user_id").in("post_id", postIds),
+      supabase.from("comments").select("id, post_id, author_id, content, created_at").in("post_id", postIds).order("created_at", { ascending: true }).limit(500),
+    ]);
+
+    if (likesResult.error) setNotice("Posts loaded, but likes couldn't be loaded: " + likesResult.error.message);
+    if (commentsResult.error) setNotice("Posts loaded, but comments couldn't be loaded: " + commentsResult.error.message);
+
+    const likeRows = likesResult.data || [];
+    const commentRows = (commentsResult.data || []) as Comment[];
+    setComments(commentRows);
+    setPosts(basePosts.map((post) => ({
+      ...(post as Omit<Post, "likes_count" | "comments_count" | "liked_by_me">),
+      likes_count: likeRows.filter((like) => like.post_id === post.id).length,
+      comments_count: commentRows.filter((comment) => comment.post_id === post.id).length,
+      liked_by_me: Boolean(session?.user.id && likeRows.some((like) => like.post_id === post.id && like.user_id === session.user.id)),
+    })));
     setLoadingPosts(false);
-  }, []);
+  }, [session?.user.id]);
 
   useEffect(() => {
     if (!session) {
@@ -240,6 +285,42 @@ export default function HomeScreen() {
     }
   }
 
+  async function toggleLike(post: Post) {
+    if (!session || busy) return;
+    setBusy(true);
+    setNotice("");
+    const result = post.liked_by_me
+      ? await supabase.from("likes").delete().eq("user_id", session.user.id).eq("post_id", post.id)
+      : await supabase.from("likes").insert({ user_id: session.user.id, post_id: post.id });
+    setBusy(false);
+    if (result.error) setNotice("Couldn't update like: " + result.error.message);
+    else {
+      setPosts((current) => current.map((item) => item.id === post.id
+        ? { ...item, liked_by_me: !post.liked_by_me, likes_count: Math.max(0, item.likes_count + (post.liked_by_me ? -1 : 1)) }
+        : item));
+    }
+  }
+
+  async function submitComment(postId: string) {
+    if (!session || busy) return;
+    const content = (commentDrafts[postId] || "").trim();
+    if (!content) return;
+    setBusy(true);
+    setNotice("");
+    const { data, error } = await supabase
+      .from("comments")
+      .insert({ post_id: postId, author_id: session.user.id, content })
+      .select("id, post_id, author_id, content, created_at")
+      .single();
+    setBusy(false);
+    if (error) setNotice("Couldn't add comment: " + error.message);
+    else {
+      setComments((current) => [...current, data as Comment]);
+      setPosts((current) => current.map((item) => item.id === postId ? { ...item, comments_count: item.comments_count + 1 } : item));
+      setCommentDrafts((current) => ({ ...current, [postId]: "" }));
+    }
+  }
+
   async function signOut() {
     const { error } = await supabase.auth.signOut();
     if (error) setNotice(error.message);
@@ -325,6 +406,47 @@ export default function HomeScreen() {
                 <Text style={styles.timestamp}>{new Date(item.created_at).toLocaleDateString()}</Text>
               </View>
               <Text style={styles.postContent}>{item.content}</Text>
+              <View style={styles.postActions}>
+                <Pressable onPress={() => toggleLike(item)} disabled={busy} style={styles.postAction}>
+                  <Text style={[styles.postActionText, item.liked_by_me && styles.likedText]}>{item.liked_by_me ? "♥ Liked" : "♡ Like"} · {item.likes_count}</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setExpandedCommentsPostId((current) => current === item.id ? null : item.id)}
+                  style={styles.postAction}
+                >
+                  <Text style={styles.postActionText}>Comment · {item.comments_count}</Text>
+                </Pressable>
+              </View>
+              {expandedCommentsPostId === item.id ? (
+                <View style={styles.commentsPanel}>
+                  {comments.filter((comment) => comment.post_id === item.id).map((comment) => (
+                    <View key={comment.id} style={styles.commentItem}>
+                      <Text style={styles.commentAuthor}>Z member</Text>
+                      <Text style={styles.commentContent}>{comment.content}</Text>
+                    </View>
+                  ))}
+                  {comments.every((comment) => comment.post_id !== item.id) ? (
+                    <Text style={styles.noComments}>Be the first to comment.</Text>
+                  ) : null}
+                  <View style={styles.commentComposer}>
+                    <TextInput
+                      style={styles.commentInput}
+                      placeholder="Write a comment…"
+                      placeholderTextColor="#777B88"
+                      value={commentDrafts[item.id] || ""}
+                      onChangeText={(value) => setCommentDrafts((current) => ({ ...current, [item.id]: value }))}
+                      maxLength={1000}
+                    />
+                    <Pressable
+                      style={[styles.commentButton, (!(commentDrafts[item.id] || "").trim() || busy) && styles.disabled]}
+                      onPress={() => submitComment(item.id)}
+                      disabled={!(commentDrafts[item.id] || "").trim() || busy}
+                    >
+                      <Text style={styles.commentButtonText}>Send</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : null}
             </View>
           )}
         />
@@ -427,6 +549,19 @@ const styles = StyleSheet.create({
   handle: { color: "#858A98", fontSize: 12, marginTop: 2 },
   timestamp: { color: "#777B88", fontSize: 11 },
   postContent: { color: "#E6E8ED", fontSize: 15, lineHeight: 23, marginTop: 16 },
+  postActions: { flexDirection: "row", gap: 24, borderTopWidth: 1, borderTopColor: "#242733", marginTop: 16, paddingTop: 12 },
+  postAction: { paddingVertical: 4 },
+  postActionText: { color: "#A1A5B1", fontSize: 13, fontWeight: "700" },
+  likedText: { color: "#B6FF5C" },
+  commentsPanel: { marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: "#242733" },
+  commentItem: { backgroundColor: "#090B10", borderRadius: 10, padding: 10, marginBottom: 8 },
+  commentAuthor: { color: "#B6FF5C", fontSize: 11, fontWeight: "800", marginBottom: 4 },
+  commentContent: { color: "#E6E8ED", fontSize: 13, lineHeight: 19 },
+  noComments: { color: "#777B88", fontSize: 12, paddingVertical: 8 },
+  commentComposer: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 8 },
+  commentInput: { flex: 1, minHeight: 42, backgroundColor: "#090B10", borderColor: "#292D39", borderWidth: 1, borderRadius: 10, color: "#F4F5F7", paddingHorizontal: 12, paddingVertical: 9, fontSize: 13 },
+  commentButton: { backgroundColor: "#B6FF5C", borderRadius: 10, paddingHorizontal: 14, paddingVertical: 12 },
+  commentButtonText: { color: "#10120C", fontSize: 12, fontWeight: "800" },
   personCard: { backgroundColor: "#11131A", borderWidth: 1, borderColor: "#242733", borderRadius: 16, padding: 14, marginBottom: 10, flexDirection: "row", alignItems: "center", gap: 12 },
   avatarLarge: { width: 46, height: 46, borderRadius: 23, backgroundColor: "#252B1D", alignItems: "center", justifyContent: "center" },
   avatarLargeText: { color: "#B6FF5C", fontSize: 19, fontWeight: "900" },

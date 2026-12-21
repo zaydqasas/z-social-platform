@@ -128,7 +128,7 @@ export default function HomeScreen() {
     setLoadingPosts(true);
     const { data, error } = await supabase
       .from("posts")
-      .select("id, content, created_at, author_id, profiles(username, display_name)")
+      .select("id, content, created_at, author_id, profiles!posts_author_id_fkey(username, display_name)")
       .order("created_at", { ascending: false })
       .limit(50);
     if (error) setNotice("Couldn't load feed: " + error.message);

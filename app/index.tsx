@@ -443,10 +443,13 @@ export default function HomeScreen() {
             <View style={styles.post}>
               <View style={styles.postMeta}>
                 <Text style={styles.avatar}>{(item.profiles?.display_name || item.profiles?.username || "Z").slice(0, 1).toUpperCase()}</Text>
-                <View style={styles.postAuthor}>
+                <Pressable style={styles.postAuthor} onPress={() => {
+                  const author = profiles.find((profile) => profile.id === item.author_id);
+                  if (author) void openPublicProfile(author);
+                }}>
                   <Text style={styles.authorName}>{item.profiles?.display_name || "Z member"}</Text>
                   <Text style={styles.handle}>@{item.profiles?.username || "member"}</Text>
-                </View>
+                </Pressable>
                 <Text style={styles.timestamp}>{new Date(item.created_at).toLocaleDateString()}</Text>
               </View>
               <Text style={styles.postContent}>{item.content}</Text>
@@ -506,11 +509,11 @@ export default function HomeScreen() {
           renderItem={({ item }) => (
             <View style={styles.personCard}>
               <View style={styles.avatarLarge}><Text style={styles.avatarLargeText}>{(item.display_name || item.username).slice(0, 1).toUpperCase()}</Text></View>
-              <View style={styles.personInfo}>
+              <Pressable style={styles.personInfo} onPress={() => void openPublicProfile(item)}>
                 <Text style={styles.authorName}>{item.display_name || item.username}</Text>
                 <Text style={styles.handle}>@{item.username}</Text>
                 {item.bio ? <Text style={styles.personBio}>{item.bio}</Text> : null}
-              </View>
+              </Pressable>
               <Pressable style={[styles.followButton, followingIds.includes(item.id) && styles.followingButton]} onPress={() => toggleFollow(item)} disabled={busy}>
                 <Text style={[styles.followButtonText, followingIds.includes(item.id) && styles.followingButtonText]}>{followingIds.includes(item.id) ? "Following" : "Follow"}</Text>
               </Pressable>
@@ -616,6 +619,10 @@ const styles = StyleSheet.create({
   followButtonText: { color: "#10120C", fontWeight: "800", fontSize: 12 },
   followingButtonText: { color: "#E6E8ED" },
   profileCard: { alignItems: "center", backgroundColor: "#11131A", borderWidth: 1, borderColor: "#242733", borderRadius: 18, padding: 24, marginBottom: 18 },
+  backButton: { alignSelf: "flex-start", paddingVertical: 10, paddingHorizontal: 4, marginBottom: 10 },
+  backButtonText: { color: "#B6FF5C", fontWeight: "700", fontSize: 14 },
+  publicBio: { color: "#A1A5B1", fontSize: 14, lineHeight: 21, textAlign: "center", marginTop: 12, maxWidth: 480 },
+  publicFollowButton: { marginTop: 20, minWidth: 120, alignItems: "center" },
   avatarXL: { width: 76, height: 76, borderRadius: 38, backgroundColor: "#252B1D", alignItems: "center", justifyContent: "center", marginBottom: 12 },
   profileName: { color: "#F4F5F7", fontSize: 21, fontWeight: "800" },
   stats: { flexDirection: "row", gap: 42, marginTop: 20 },
